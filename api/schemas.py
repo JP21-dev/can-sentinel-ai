@@ -12,7 +12,7 @@ import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 _HEX_RE = re.compile(r"^(?:[0-9a-f]{2})*$")
 
@@ -85,3 +85,102 @@ class AlertEvent(BaseModel):
         default=True,
         description="False if the post-trigger window was cut short (timeout/back-pressure).",
     )
+
+
+# --------------------------------------------------------------------------------------
+# Slow Path (AI diagnostic agent)
+# --------------------------------------------------------------------------------------
+
+
+class Classification(StrEnum):
+    SECURITY_INTRUSION = "SECURITY_INTRUSION"
+    HARDWARE_BUS_FAULT = "HARDWARE_BUS_FAULT"
+    INCONCLUSIVE = "INCONCLUSIVE"
+
+
+class AttackVector(StrEnum):
+    """Finer-grained attack type (``none`` for hardware faults)."""
+
+    DOS = "dos"
+    FUZZING = "fuzzing"
+    SPOOFING = "spoofing"
+    NONE = "none"
+    UNKNOWN = "unknown"
+
+
+class DiagnosticReport(BaseModel):
+    """Strict JSON the LLM must produce (also used as the Ollama structured-output schema)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    classification: Classification = Field(
+        description="SECURITY_INTRUSION, HARDWARE_BUS_FAULT or INCONCLUSIVE."
+    )
+    attack_vector: AttackVector = Field(
+        description="dos, fuzzing or spoofing for intrusions; none for hardware faults; unknown otherwise."
+    )
+    severity: Severity = Field(description="low, medium, high or critical.")
+    confidence: float = Field(ge=0.0, le=1.0, description="0.0-1.0 confidence in the classification.")
+    root_cause: str = Field(
+        min_length=1,
+        description="Concise root-cause analysis citing concrete decoded evidence (IDs, signals, rates).",
+    )
+    recommended_action: str = Field(min_length=1, description="Concrete next steps for the engineer.")
+    affected_ecus: list[str] = Field(
+        default_factory=list, description="ECU names (e.g. ABS, BCM) or CAN IDs (e.g. 0x200)."
+    )
+
+    @field_validator("classification", "severity", "attack_vector", mode="before")
+    @classmethod
+    def _normalize_enum(cls, value: object, info: ValidationInfo) -> object:
+        if not isinstance(value, str):
+            return value
+        value = value.strip()
+        return value.upper() if info.field_name == "classification" else value.lower()
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _percent_to_fraction(cls, value: object) -> object:
+        if isinstance(value, int | float) and 1.0 < value <= 100.0:
+            return value / 100.0
+        return value
+
+    @field_validator("affected_ecus", mode="before")
+    @classmethod
+    def _coerce_list(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [v.strip() for v in value.split(",") if v.strip()]
+        return value
+
+
+class KnowledgeSource(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    source: str = Field(description="Knowledge-base file name.")
+    heading: str
+    chunk_id: str
+    score: float = Field(description="Cosine similarity (1.0 = identical).")
+
+
+class Diagnosis(BaseModel):
+    """Final Slow-Path output: the LLM report plus trigger metadata and provenance."""
+
+    model_config = ConfigDict(frozen=True)
+
+    diagnosis_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
+    alert_id: str
+    alert_type: AlertType
+    alert_severity: Severity
+    alert_message: str
+    can_id: int | None = None
+    trigger_frame: CanFrame | None = None
+    detected_at: float = Field(description="Bus timestamp (epoch s) of the triggering anomaly.")
+    alert_created_at: datetime
+    diagnosed_at: datetime
+    latency_ms: float = Field(ge=0.0, description="Slow-Path wall time from graph start to report.")
+    report: DiagnosticReport
+    evidence_summary: str = Field(description="Decoded context summary that was given to the LLM.")
+    sources: list[KnowledgeSource] = Field(default_factory=list)
+    model: str
+    fallback: bool = Field(default=False, description="True if the report is a non-LLM fallback.")
+    errors: list[str] = Field(default_factory=list)

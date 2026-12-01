@@ -16,6 +16,10 @@ dependencies = [
     "scikit-learn>=1.4,<2",
     "pydantic>=2.7,<3",
     "pydantic-settings>=2.3,<3",
+    "langgraph>=1.0,<2",
+    "langchain-core>=1.0,<2",
+    "langchain-ollama>=1.0,<2",
+    "chromadb>=1.0,<2",
 ]
 
 [project.optional-dependencies]
@@ -29,9 +33,10 @@ dev = [
 can-sentinel-replay = "simulator.replay:main"
 can-sentinel-inject = "simulator.inject_attacks:main"
 can-sentinel-ids = "ids_engine.listener:main"
+can-sentinel-agent-check = "ai_agent.test_run:main"
 
 [tool.setuptools.packages.find]
-include = ["api*", "ids_engine*", "simulator*"]
+include = ["api*", "ids_engine*", "simulator*", "ai_agent*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

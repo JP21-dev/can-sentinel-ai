@@ -34,12 +34,13 @@ optional, best-effort notification sink).
                                        │ (non-blocking put; drop/coalesce if full)
                                        ▼
 ┌──────────────────────────── SLOW PATH (ai_agent/) ──────────────────────────────┐
-│ graph.py     → LangGraph 1.x StateGraph: triage → retrieve → diagnose → report   │
+│ graph.py     → LangGraph 1.x StateGraph: decode → rag → triage → format          │
 │ rag_store.py → ChromaDB PersistentClient + OllamaEmbeddings(nomic-embed-text)    │
 │               over data/knowledge_base/*.md                                      │
 │ prompts.py   → all prompt templates (no prompts inline elsewhere)                │
+│ decoder.py   → cantools decode of the ±50 frame window → evidence text           │
 └──────────────────────────────────────┬───────────────────────────────────────────┘
-                                       │ Diagnosis (Pydantic)
+                                       │ Diagnosis (Pydantic: DiagnosticReport + metadata)
                                        ▼
 ┌──────────────────────────── API (api/) ─────────────────────────────────────────┐
 │ main.py    → FastAPI app, REST + native WebSocket stream (/ws)                   │
@@ -54,9 +55,11 @@ optional, best-effort notification sink).
 1. Raw frames are consumed **only** by the Fast Path.
 2. The Fast Path emits a compact `AlertEvent` (alert type, severity, CAN ID, details, trigger frame,
    and a bounded +/- 50 frame context window) — never an unbounded frame stream.
-3. The Slow Path consumes `AlertEvent`s asynchronously and produces a `Diagnosis`
-   (`classification`: `dos | fuzzing | spoofing | bus_fault | benign | unknown`, confidence,
-   rationale, cited knowledge-base sources, recommended actions).
+3. The Slow Path consumes `AlertEvent`s asynchronously and produces a `Diagnosis`: the LLM's
+   `DiagnosticReport` (`classification`: `SECURITY_INTRUSION | HARDWARE_BUS_FAULT | INCONCLUSIVE`,
+   `attack_vector`: `dos | fuzzing | spoofing | none | unknown`, `severity`, `confidence`, `root_cause`
+   citing decoded evidence, `recommended_action`, `affected_ecus`) plus timestamps, trigger metadata
+   and cited knowledge-base sources.
 4. The API broadcasts frames-per-second stats, anomalies, and diagnoses to the UI over WebSocket.
 5. Slow Path latency or failure (e.g. Ollama down) must **never** stall or slow the Fast Path.
 
@@ -139,9 +142,14 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
 
 ### Slow Path
 - `ChatOllama(model=..., temperature=0, num_ctx=8192)` — deterministic settings are mandatory.
-- Use structured output parsed into Pydantic models; handle malformed LLM output gracefully with a
-  `unknown` classification fallback.
-- RAG: ChromaDB `PersistentClient` at `CHROMA_PERSIST_DIR`; ingestion is idempotent.
+- Use structured output (`with_structured_output(DiagnosticReport, method="json_schema",
+  include_raw=True)`) parsed into Pydantic models; on malformed output, LLM errors or timeouts fall back
+  to an `INCONCLUSIVE` report (`fallback=True`) — the graph never raises.
+- Graph nodes (in order): `decode_node` (cantools), `rag_node` (top-3 ChromaDB chunks),
+  `triage_node` (ChatOllama), `format_node` (timestamps, trigger metadata, sources).
+- RAG: ChromaDB `PersistentClient` at `CHROMA_PERSIST_DIR`; ingestion is idempotent
+  (`init_knowledge_base()`: deterministic chunk IDs + content hashes; only changed chunks are re-embedded).
+  Embeddings are computed explicitly with `OllamaEmbeddings` (no Chroma default embedding function).
 - All prompts live in `ai_agent/prompts.py`.
 
 ### API / Alerts
@@ -163,11 +171,13 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
   - `python -m venv .venv && . .venv/bin/activate && pip install -e ".[dev]"` — set up
   - `pytest` — run unit tests (no hardware / Ollama needed)
   - `pytest -m integration` — run integration tests (needs `vcan0` and/or Ollama)
-  - `ruff check . && ruff format --check . && mypy api ids_engine simulator` — lint / types
+  - `ruff check . && ruff format --check . && mypy api ids_engine simulator ai_agent` — lint / types
   - `sudo ./simulator/setup_vcan.sh` — bring up `vcan0`
   - `python -m simulator.replay` — baseline traffic on `vcan0`
   - `python -m simulator.inject_attacks {dos,fuzz,spoof,bus_fault}` — inject an attack/fault
   - `python -m ids_engine.listener` — run the Fast-Path IDS, alerts printed as JSON lines
+  - `ollama pull qwen2.5:7b && ollama pull nomic-embed-text` — local models for the Slow Path
+  - `python -m ai_agent.test_run [--scenario spoof|bus_off] [--json]` — end-to-end Ollama + ChromaDB check
   - `docker compose up` — full stack (Phase 7)
 
 ## Phase Plan
@@ -175,7 +185,7 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
 1. **Scaffold** — CLAUDE.md, `.gitignore`, `.env.example`, directories. *(done)*
 2. **Simulator + data** — `setup_vcan.sh`, synthetic `sample.dbc`, benign replay, attack/fault injection. *(done)*
 3. **Fast-Path IDS** — listener, buffer, deterministic detectors, IsolationForest, latency benchmark. *(done)*
-4. **Slow-Path agent** — knowledge base, ChromaDB store, LangGraph diagnosis graph.
+4. **Slow-Path agent** — knowledge base, ChromaDB store, LangGraph diagnosis graph. *(done)*
 5. **API** — FastAPI REST + WebSocket, Discord alerts, wiring Fast → Slow Path.
 6. **Web UI** — Next.js dashboard (live stats, anomaly feed, diagnoses).
 7. **Deployment** — Docker Compose with `network_mode: host` for SocketCAN services.

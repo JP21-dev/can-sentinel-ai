@@ -42,10 +42,10 @@ if TYPE_CHECKING:
 
     from ids_engine.config import IDSSettings
 
-_COUNTER_NAME_RE = re.compile(r"counter|heartbeat|alive", re.IGNORECASE)
+COUNTER_NAME_RE = re.compile(r"counter|heartbeat|alive", re.IGNORECASE)
 
 # Linux SocketCAN error classes (include/uapi/linux/can/error.h).
-_ERROR_CLASSES: dict[int, str] = {
+ERROR_CLASSES: dict[int, str] = {
     0x001: "tx_timeout",
     0x002: "lost_arbitration",
     0x004: "controller",
@@ -57,7 +57,7 @@ _ERROR_CLASSES: dict[int, str] = {
     0x100: "controller_restarted",
     0x200: "error_counter",
 }
-_PROT_TYPES: dict[int, str] = {
+PROT_TYPES: dict[int, str] = {
     0x01: "bit",
     0x02: "form",
     0x04: "stuff",
@@ -389,7 +389,7 @@ class PayloadDetector(Detector):
         name: str = sig.name  # type: ignore[attr-defined]
         scale = float(sig.scale)  # type: ignore[attr-defined]
         is_counter = (
-            _COUNTER_NAME_RE.search(name) is not None
+            COUNTER_NAME_RE.search(name) is not None
             and scale == 1
             and float(sig.offset) == 0  # type: ignore[attr-defined]
             and not sig.is_signed  # type: ignore[attr-defined]
@@ -581,11 +581,11 @@ class ErrorFrameDetector(Detector):
         if not frame.is_error_frame:
             return None
         err = frame.arbitration_id
-        classes = [name for bit, name in _ERROR_CLASSES.items() if err & bit]
+        classes = [name for bit, name in ERROR_CLASSES.items() if err & bit]
         data = bytes(frame.data)
         details: dict[str, DetailValue] = {"error_class": classes, "data": data.hex()}
         if len(data) >= 3 and err & 0x008:
-            details["protocol_error"] = [n for bit, n in _PROT_TYPES.items() if data[2] & bit]
+            details["protocol_error"] = [n for bit, n in PROT_TYPES.items() if data[2] & bit]
         if len(data) >= 8:
             details["tx_error_counter"] = data[6]
             details["rx_error_counter"] = data[7]
