@@ -201,6 +201,8 @@ class BusStats(BaseModel):
     fps: float = Field(ge=0.0, description="Frames per second over the last sample interval.")
     bus_load_pct: float = Field(ge=0.0, le=100.0, description="Estimated load vs. nominal bitrate.")
     active_ids: int = Field(ge=0, description="Distinct arbitration IDs seen in the last second.")
+    active_ecus: int = Field(default=0, ge=0, description="DBC transmitters (ECUs) heard in the last second.")
+    known_ecus: int = Field(default=0, ge=0, description="ECUs that transmit in the DBC.")
     total_frames: int = Field(default=0, ge=0)
     error_frames: int = Field(default=0, ge=0)
     learning: bool = Field(default=False, description="True while the IDS is learning its baseline.")

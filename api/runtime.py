@@ -26,15 +26,27 @@ AlertCallback = Callable[[AlertEvent], None]
 StatsCallback = Callable[[BusStats], None]
 
 
+def _senders_by_id(listener: IDSListener) -> dict[int, str]:
+    db = listener.ids.db
+    if db is None:
+        return {}
+    return {m.frame_id: m.senders[0] for m in db.messages if m.senders}
+
+
 def bus_stats_from(listener: IDSListener) -> BusStats:
     """Sample the listener's meter. Must run on the Fast-Path loop (meter is single-threaded)."""
     sample = listener.meter.sample()
     st = listener.stats
+    senders = _senders_by_id(listener)
+    active = listener.meter.active_id_set()
+    active_ecus = {senders[i] for i in active if i in senders}
     return BusStats(
         timestamp=sample.timestamp,
         fps=round(sample.fps, 1),
         bus_load_pct=round(sample.bus_load_pct, 2),
         active_ids=sample.active_ids,
+        active_ecus=len(active_ecus),
+        known_ecus=len(set(senders.values())),
         total_frames=sample.total_frames,
         error_frames=sample.error_frames,
         learning=listener.ids.learning,

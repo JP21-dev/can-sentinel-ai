@@ -63,7 +63,7 @@ optional, best-effort notification sink).
    `attack_vector`: `dos | fuzzing | spoofing | none | unknown`, `severity`, `confidence`, `root_cause`
    citing decoded evidence, `recommended_action`, `affected_ecus`) plus timestamps, trigger metadata
    and cited knowledge-base sources.
-4. The API broadcasts `BusStats` (fps, bus load %, active IDs; every 250 ms), alerts, incident status
+4. The API broadcasts `BusStats` (fps, bus load %, active IDs / active ECUs; every 250 ms), alerts, incident status
    changes and diagnoses to the UI over `WS /ws/telemetry` as JSON messages discriminated by `type`
    (`bus_stats | alert | incident | diagnosis`).
 5. Slow Path latency or failure (e.g. Ollama down) must **never** stall or slow the Fast Path.
@@ -145,6 +145,9 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
 - Use bounded structures (`collections.deque(maxlen=...)`, bounded `asyncio.Queue`). Back-pressure from
   the Slow Path results in dropped/coalesced events with a counter, never blocking.
 - Detectors are pure, independently testable classes with a common interface.
+- Heartbeat timeouts compare against wall-clock time, so they are skipped while received frames are still
+  queued (a delayed loop must drain first, or every ID looks "missing"). Heavy imports (scikit-learn)
+  happen at startup, never lazily on a worker thread (a first import holds the GIL for ~0.8 s).
 
 ### Slow Path
 - `ChatOllama(model=..., temperature=0, num_ctx=8192)` — deterministic settings are mandatory.
@@ -174,8 +177,17 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
   `HARDWARE_BUS_FAULT`, grey `INCONCLUSIVE`; only reports >= `ALERT_MIN_SEVERITY` are sent.
 
 ### Frontend
-- Next.js App Router + TypeScript (strict), Tailwind, `lucide-react` icons only.
-- Consume the backend via REST + native WebSocket; API base URL from `NEXT_PUBLIC_API_URL`.
+- Next.js App Router + TypeScript (strict, `noUncheckedIndexedAccess`), Tailwind v4, `lucide-react` icons
+  only. No component/state/chart libraries (sparklines are inline SVG).
+- Consume the backend via REST + native WebSocket; API base URL from `NEXT_PUBLIC_API_URL`
+  (`NEXT_PUBLIC_WS_URL` optional, derived otherwise). Settings live in `web/.env.local`.
+- `web/lib/types.ts` mirrors `api/schemas.py` by hand — update both together.
+- `web/lib/useTelemetry.ts` owns the WebSocket (exponential-backoff reconnect, REST catch-up on every
+  (re)connect, health polling). Components are presentational.
+- `npm run build` = ESLint (`--max-warnings=0`) + `tsc --noEmit` + `next build`; it must stay clean.
+  ESLint is pinned to 9.x because `eslint-config-next`'s plugins do not yet declare ESLint 10 support.
+- React Compiler lint rules apply: no impure calls (e.g. `Date.now()`) or synchronous setState in render
+  or effect bodies.
 
 ### Configuration & Secrets
 - All configuration comes from environment variables (see `.env.example`), loaded into a Pydantic
@@ -195,6 +207,7 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
   - `python -m ids_engine.listener` — run the Fast-Path IDS, alerts printed as JSON lines
   - `ollama pull qwen2.5:7b && ollama pull nomic-embed-text` — local models for the Slow Path
   - `python -m ai_agent.test_run [--scenario spoof|bus_off] [--json]` — end-to-end Ollama + ChromaDB check
+  - `cd web && npm ci && npm run dev` — dashboard on http://localhost:3000 (`npm run build` to verify)
   - `docker compose up` — full stack (Phase 7)
 
 ## Phase Plan
@@ -204,7 +217,7 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
 3. **Fast-Path IDS** — listener, buffer, deterministic detectors, IsolationForest, latency benchmark. *(done)*
 4. **Slow-Path agent** — knowledge base, ChromaDB store, LangGraph diagnosis graph. *(done)*
 5. **API** — FastAPI REST + WebSocket, Discord alerts, wiring Fast → Slow Path. *(done)*
-6. **Web UI** — Next.js dashboard (live stats, anomaly feed, diagnoses).
+6. **Web UI** — Next.js dashboard (live stats, anomaly feed, diagnoses). *(done)*
 7. **Deployment** — Docker Compose with `network_mode: host` for SocketCAN services.
 
 Each phase ends with green `pytest` (and `npm run build`/lint for `web/`).

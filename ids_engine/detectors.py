@@ -35,11 +35,13 @@ import numpy as np
 from cantools.database.can import Database
 from cantools.database.can import Message as DbcMessage
 
+# Imported eagerly on purpose: a lazy first import inside fit() takes ~0.8 s holding the GIL, which
+# would freeze the Fast-Path thread right when the baseline phase ends.
+from sklearn.ensemble import IsolationForest
+
 from api.schemas import AlertType, DetailValue, Severity
 
 if TYPE_CHECKING:
-    from sklearn.ensemble import IsolationForest
-
     from ids_engine.config import IDSSettings
 
 COUNTER_NAME_RE = re.compile(r"counter|heartbeat|alive", re.IGNORECASE)
@@ -691,8 +693,6 @@ class WindowAnomalyModel:
 
     def fit(self, known_ids: frozenset[int]) -> bool:
         """Heavy (~10-100 ms): call via ``asyncio.to_thread``, never on the frame path."""
-        from sklearn.ensemble import IsolationForest
-
         self._known = tuple(sorted(known_ids))
         if len(self._train) < self._config.isoforest_min_train:
             self._train.clear()

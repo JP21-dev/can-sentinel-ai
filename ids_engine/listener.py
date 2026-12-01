@@ -98,6 +98,8 @@ class IDSListener:
         self._ctx = self.settings.ids_context_frames
         self._pending: deque[_PendingAlert] = deque()
         self._fit_task: asyncio.Task[bool] | None = None
+        self._reader: can.AsyncBufferedReader | None = None
+        self.timeout_checks_deferred = 0
 
     # -- hot path (sync, no awaits) ----------------------------------------------------
 
@@ -168,7 +170,12 @@ class IDSListener:
     async def housekeeping_once(self, now: float | None = None) -> None:
         now = time.time() if now is None else now
         ids = self.ids
-        self._open_timer_alerts(ids.check_timeouts(now))
+        # If received frames are still queued (the loop was delayed by GC/CPU/GIL), process them first:
+        # checking heartbeats against wall-clock time now would raise false "missing" alerts.
+        if self._reader is not None and not self._reader.buffer.empty():
+            self.timeout_checks_deferred += 1
+        else:
+            self._open_timer_alerts(ids.check_timeouts(now))
 
         stats = ids.roll_window(now)
         if ids.ml_needs_fit and self._fit_task is None:
@@ -200,6 +207,7 @@ class IDSListener:
         owns_bus = self._bus is None
         bus = self._bus or can.Bus(interface=self.settings.can_interface, channel=self.settings.can_channel)
         reader = can.AsyncBufferedReader()
+        self._reader = reader
         notifier = can.Notifier(bus, [reader], loop=loop)
         housekeeping = asyncio.create_task(self._housekeeping())
         log.info(

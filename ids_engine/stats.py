@@ -59,6 +59,10 @@ class TrafficMeter:
         if len(self._last_seen) < self._max_ids or frame.arbitration_id in self._last_seen:
             self._last_seen[frame.arbitration_id] = time.monotonic()
 
+    def active_id_set(self) -> frozenset[int]:
+        """IDs seen within ``active_window_s`` as of the last ``sample()`` (same thread only)."""
+        return frozenset(self._last_seen)
+
     def sample(self, now: float | None = None) -> TrafficSample:
         mono = time.monotonic()
         prev = self._prev_time

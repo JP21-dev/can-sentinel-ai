@@ -251,6 +251,7 @@ def test_ws_streams_live_bus_stats(client_factory: Callable[..., TestClient], ch
         msg, _ = receive_until(ws, lambda m: m["type"] == "bus_stats" and m["data"]["fps"] > 50)
     stats = msg["data"]
     assert stats["active_ids"] == 4  # 0x100, 0x200, 0x300, 0x400
+    assert stats["active_ecus"] == stats["known_ecus"] == 4  # ECM, ABS, EPS, BCM
     assert 0 < stats["bus_load_pct"] < 20  # ~130 fps of 8-byte frames at 500 kbit/s
     assert stats["mean_frame_us"] < 1000
     assert client.get("/api/stats").json()["active_ids"] >= 1

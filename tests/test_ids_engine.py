@@ -469,3 +469,24 @@ def test_detection_schema_validation() -> None:
         CanFrame(timestamp=0.0, arbitration_id=0x100, dlc=1, data="xyz")
     with pytest.raises(ValidationError):
         AlertEvent(detected_at=0.0, alert_type="nope", severity=Severity.LOW, message="x")  # type: ignore[arg-type]
+
+
+def test_heartbeat_check_deferred_while_frames_are_queued(db: Database) -> None:
+    """A delayed loop must drain queued frames before judging heartbeats against wall-clock time."""
+    listener = IDSListener(fast_settings(), ids=FastPathIDS(db, DetectorConfig(baseline_seconds=2.0)))
+    frames = baseline_frames(db, 4.0)
+    for _, f in frames:
+        listener.handle_frame(f)
+    late = EPOCH + 4.5  # 500 ms after the last processed frame: every ID looks "missing"
+
+    async def scenario() -> list[AlertType]:
+        reader = can.AsyncBufferedReader()
+        listener._reader = reader
+        reader.on_message_received(frame(0x100, bytes(8), ts=EPOCH + 4.49))  # backlog pending
+        await listener.housekeeping_once(now=late)
+        assert listener.timeout_checks_deferred == 1 and listener.stats.alerts_detected == 0
+        await reader.get_message()  # drained
+        await listener.housekeeping_once(now=late)
+        return [p.detection.alert_type for p in listener._pending]
+
+    assert set(asyncio.run(scenario())) == {AlertType.MISSING_PERIODIC}
