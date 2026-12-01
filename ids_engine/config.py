@@ -16,6 +16,7 @@ class IDSSettings(BaseSettings):
 
     can_interface: str = "socketcan"
     can_channel: str = "vcan0"
+    can_bitrate: int = Field(default=500_000, gt=0, description="Nominal bitrate for bus-load %.")
     dbc_path: Path = REPO_ROOT / "data" / "sample.dbc"
 
     ids_frame_buffer_size: int = Field(default=100, ge=2)

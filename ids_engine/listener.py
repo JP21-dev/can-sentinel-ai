@@ -28,6 +28,7 @@ from api.schemas import AlertEvent, CanFrame
 from ids_engine.buffer import FrameRingBuffer
 from ids_engine.config import IDSSettings
 from ids_engine.detectors import Detection, FastPathIDS, build_ids
+from ids_engine.stats import TrafficMeter
 
 log = logging.getLogger("ids_engine.listener")
 
@@ -92,6 +93,7 @@ class IDSListener:
             maxsize=self.settings.ids_event_queue_maxsize
         )
         self.stats = ListenerStats()
+        self.meter = TrafficMeter(bitrate=self.settings.can_bitrate)
         self._bus = bus
         self._ctx = self.settings.ids_context_frames
         self._pending: deque[_PendingAlert] = deque()
@@ -102,6 +104,7 @@ class IDSListener:
     def handle_frame(self, frame: can.Message) -> None:
         t0 = time.perf_counter_ns()
         seq = self.buffer.append(frame)
+        self.meter.observe(frame)
         detections = self.ids.process(frame)
         if detections:
             before = self.buffer.last(self._ctx + 1)[:-1] if self._ctx else []

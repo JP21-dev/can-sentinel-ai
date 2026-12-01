@@ -172,28 +172,52 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def run_injection(
+    mode: str,
+    *,
+    interface: str = "socketcan",
+    channel: str = "vcan0",
+    duration: float | None = None,
+    dbc: Path = DEFAULT_DBC_PATH,
+    seed: int | None = None,
+    control_file: Path = DEFAULT_CONTROL_FILE,
+) -> int:
+    """Blocking: open the bus, inject ``mode`` for ``duration`` seconds, return frames sent.
+
+    Used by the CLI and by the API's ``POST /api/simulate/{attack_type}`` (via a worker thread).
+    """
+    if mode not in DEFAULT_DURATIONS:
+        raise ValueError(f"unknown mode {mode!r}")
+    duration = duration if duration is not None else DEFAULT_DURATIONS[mode]
+    schedule = build_schedule(mode, db=load_dbc(dbc), duration=duration, rng=random.Random(seed))
+    with can.Bus(interface=interface, channel=channel) as bus:
+        if mode == "bus_fault":
+            SuppressionControl.write(control_file, [BCM_STATUS_ID], time.time() + duration)
+            log.info("Suppressing 0x%03X heartbeats for %.1fs via %s", BCM_STATUS_ID, duration, control_file)
+        log.info("Injecting %s on %s:%s for %.1fs", mode, interface, channel, duration)
+        try:
+            sent = send_schedule(bus, schedule)
+        finally:
+            if mode == "bus_fault":
+                SuppressionControl.write(control_file, [], 0.0)
+    log.info("Done, %d frames sent.", sent)
+    return sent
+
+
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     args = build_arg_parser().parse_args(argv)
-    duration = args.duration if args.duration is not None else DEFAULT_DURATIONS[args.mode]
-    rng = random.Random(args.seed)
-    schedule = build_schedule(args.mode, db=load_dbc(args.dbc), duration=duration, rng=rng)
-
-    with can.Bus(interface=args.interface, channel=args.channel) as bus:
-        if args.mode == "bus_fault":
-            SuppressionControl.write(args.control_file, [BCM_STATUS_ID], time.time() + duration)
-            log.info(
-                "Suppressing 0x%03X heartbeats for %.1fs via %s", BCM_STATUS_ID, duration, args.control_file
-            )
-        log.info("Injecting %s on %s:%s for %.1fs", args.mode, args.interface, args.channel, duration)
-        try:
-            sent = send_schedule(bus, schedule)
-        finally:
-            if args.mode == "bus_fault":
-                SuppressionControl.write(args.control_file, [], 0.0)
-        log.info("Done, %d frames sent.", sent)
+    run_injection(
+        args.mode,
+        interface=args.interface,
+        channel=args.channel,
+        duration=args.duration,
+        dbc=args.dbc,
+        seed=args.seed,
+        control_file=args.control_file,
+    )
 
 
 if __name__ == "__main__":

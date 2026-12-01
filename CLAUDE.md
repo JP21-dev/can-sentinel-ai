@@ -43,8 +43,11 @@ optional, best-effort notification sink).
                                        │ Diagnosis (Pydantic: DiagnosticReport + metadata)
                                        ▼
 ┌──────────────────────────── API (api/) ─────────────────────────────────────────┐
-│ main.py    → FastAPI app, REST + native WebSocket stream (/ws)                   │
-│ schemas.py → shared Pydantic v2 models (CanFrame, AlertEvent, Diagnosis, ...)    │
+│ main.py    → FastAPI app, REST + native WebSocket stream (/ws/telemetry)         │
+│ runtime.py → runs the Fast Path in its own thread + asyncio loop                 │
+│ hub.py / incidents.py → WS fan-out (bounded per client) / in-memory incidents    │
+│ schemas.py → shared Pydantic v2 models (CanFrame, AlertEvent, Diagnosis,         │
+│              BusStats, IncidentRecord, telemetry messages, ...)                  │
 │ alerts.py  → async httpx Discord webhook sender (optional, best-effort)          │
 └──────────────────────────────────────┬───────────────────────────────────────────┘
                                        ▼
@@ -60,7 +63,9 @@ optional, best-effort notification sink).
    `attack_vector`: `dos | fuzzing | spoofing | none | unknown`, `severity`, `confidence`, `root_cause`
    citing decoded evidence, `recommended_action`, `affected_ecus`) plus timestamps, trigger metadata
    and cited knowledge-base sources.
-4. The API broadcasts frames-per-second stats, anomalies, and diagnoses to the UI over WebSocket.
+4. The API broadcasts `BusStats` (fps, bus load %, active IDs; every 250 ms), alerts, incident status
+   changes and diagnoses to the UI over `WS /ws/telemetry` as JSON messages discriminated by `type`
+   (`bus_stats | alert | incident | diagnosis`).
 5. Slow Path latency or failure (e.g. Ollama down) must **never** stall or slow the Fast Path.
 
 ## Locked Tech Stack (Do NOT substitute)
@@ -103,7 +108,8 @@ can-sentinel-ai/
 ├── api/
 │   ├── main.py
 │   ├── schemas.py
-│   └── alerts.py
+│   ├── alerts.py
+│   └── runtime.py / hub.py / incidents.py / config.py
 ├── pyproject.toml          # single source of Python dependencies + pytest/ruff/mypy config
 ├── tests/                  # pytest suites (e.g. tests/test_ids_engine.py)
 └── web/                    # Next.js App Router frontend
@@ -154,8 +160,18 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
 
 ### API / Alerts
 - Shared models live in `api/schemas.py`; import them, don't redefine them.
+- The Fast Path runs in a dedicated thread with its own event loop (`api/runtime.py`) and hands
+  immutable `AlertEvent`/`BusStats` to the API loop via `call_soon_threadsafe`. Nothing on the API loop
+  (HTTP, WebSockets, LangGraph) may block or be awaited by the Fast Path.
+- Endpoints: `GET /api/health`, `GET /api/stats`, `GET /api/incidents[?limit&include_context]`,
+  `GET /api/incidents/{id}`, `POST /api/simulate/{dos|fuzz|spoof|bus_fault}[?duration]`,
+  `WS /ws/telemetry`. CORS allows `CORS_ORIGINS` (default `http://localhost:3000`).
+- Incidents are in memory (bounded); repeat alerts (same type + CAN ID within
+  `INCIDENT_MERGE_WINDOW_S`) merge into one incident so an attack burst costs one LLM run. A full
+  diagnosis queue marks incidents `skipped` instead of blocking.
 - Discord alerts are optional (no-op when `DISCORD_WEBHOOK_URL` is empty), async, with timeouts, and
-  must never raise into the caller.
+  must never raise into the caller. Embed colours: red `SECURITY_INTRUSION`, amber
+  `HARDWARE_BUS_FAULT`, grey `INCONCLUSIVE`; only reports >= `ALERT_MIN_SEVERITY` are sent.
 
 ### Frontend
 - Next.js App Router + TypeScript (strict), Tailwind, `lucide-react` icons only.
@@ -172,6 +188,7 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
   - `pytest` — run unit tests (no hardware / Ollama needed)
   - `pytest -m integration` — run integration tests (needs `vcan0` and/or Ollama)
   - `ruff check . && ruff format --check . && mypy api ids_engine simulator ai_agent` — lint / types
+  - `uvicorn api.main:app --host 0.0.0.0 --port 8000` — API (needs `replay.py` running for a baseline)
   - `sudo ./simulator/setup_vcan.sh` — bring up `vcan0`
   - `python -m simulator.replay` — baseline traffic on `vcan0`
   - `python -m simulator.inject_attacks {dos,fuzz,spoof,bus_fault}` — inject an attack/fault
@@ -186,7 +203,7 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
 2. **Simulator + data** — `setup_vcan.sh`, synthetic `sample.dbc`, benign replay, attack/fault injection. *(done)*
 3. **Fast-Path IDS** — listener, buffer, deterministic detectors, IsolationForest, latency benchmark. *(done)*
 4. **Slow-Path agent** — knowledge base, ChromaDB store, LangGraph diagnosis graph. *(done)*
-5. **API** — FastAPI REST + WebSocket, Discord alerts, wiring Fast → Slow Path.
+5. **API** — FastAPI REST + WebSocket, Discord alerts, wiring Fast → Slow Path. *(done)*
 6. **Web UI** — Next.js dashboard (live stats, anomaly feed, diagnoses).
 7. **Deployment** — Docker Compose with `network_mode: host` for SocketCAN services.
 

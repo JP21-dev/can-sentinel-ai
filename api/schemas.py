@@ -11,6 +11,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
@@ -184,3 +185,116 @@ class Diagnosis(BaseModel):
     model: str
     fallback: bool = Field(default=False, description="True if the report is a non-LLM fallback.")
     errors: list[str] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------------------------------
+# API: telemetry, incidents, simulation
+# --------------------------------------------------------------------------------------
+
+
+class BusStats(BaseModel):
+    """Live bus telemetry sampled by the Fast Path (default every 250 ms)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    timestamp: float = Field(description="Epoch seconds when the sample was taken.")
+    fps: float = Field(ge=0.0, description="Frames per second over the last sample interval.")
+    bus_load_pct: float = Field(ge=0.0, le=100.0, description="Estimated load vs. nominal bitrate.")
+    active_ids: int = Field(ge=0, description="Distinct arbitration IDs seen in the last second.")
+    total_frames: int = Field(default=0, ge=0)
+    error_frames: int = Field(default=0, ge=0)
+    learning: bool = Field(default=False, description="True while the IDS is learning its baseline.")
+    mean_frame_us: float = Field(default=0.0, ge=0.0, description="Mean Fast-Path processing time.")
+    max_frame_us: float = Field(default=0.0, ge=0.0)
+    alerts_emitted: int = Field(default=0, ge=0)
+    alerts_dropped: int = Field(default=0, ge=0)
+
+
+class IncidentStatus(StrEnum):
+    QUEUED = "queued"
+    DIAGNOSING = "diagnosing"
+    DIAGNOSED = "diagnosed"
+    SKIPPED = "skipped"  # diagnosis queue full (back-pressure) - alert kept, no AI report
+
+
+class IncidentRecord(BaseModel):
+    """One Fast-Path alert (plus repeats merged into it) and its AI diagnosis."""
+
+    model_config = ConfigDict(frozen=True)
+
+    incident_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
+    status: IncidentStatus = IncidentStatus.QUEUED
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    alert: AlertEvent
+    occurrences: int = Field(default=1, ge=1, description="Alerts merged into this incident.")
+    last_alert_at: float = Field(description="Bus timestamp of the most recent merged alert.")
+    related_alert_ids: list[str] = Field(default_factory=list)
+    diagnosis: Diagnosis | None = None
+    notified: bool = Field(default=False, description="True once a Discord alert was delivered.")
+
+    @property
+    def report(self) -> DiagnosticReport | None:
+        return self.diagnosis.report if self.diagnosis is not None else None
+
+    def without_context(self) -> IncidentRecord:
+        """Copy without the +/- 50 frame window (keeps list payloads small)."""
+        alert = self.alert.model_copy(update={"context_before": [], "context_after": []})
+        return self.model_copy(update={"alert": alert})
+
+
+class BusStatsMessage(BaseModel):
+    type: Literal["bus_stats"] = "bus_stats"
+    data: BusStats
+
+
+class AlertMessage(BaseModel):
+    type: Literal["alert"] = "alert"
+    incident_id: str
+    merged: bool = Field(description="True if the alert was folded into an existing incident.")
+    data: AlertEvent
+
+
+class IncidentMessage(BaseModel):
+    """Incident created or status changed (sent without the frame context)."""
+
+    type: Literal["incident"] = "incident"
+    data: IncidentRecord
+
+
+class DiagnosisMessage(BaseModel):
+    type: Literal["diagnosis"] = "diagnosis"
+    incident_id: str
+    data: Diagnosis
+
+
+TelemetryMessage = Annotated[
+    BusStatsMessage | AlertMessage | IncidentMessage | DiagnosisMessage, Field(discriminator="type")
+]
+
+
+class AttackType(StrEnum):
+    DOS = "dos"
+    FUZZ = "fuzz"
+    SPOOF = "spoof"
+    BUS_FAULT = "bus_fault"
+
+
+class SimulationResponse(BaseModel):
+    attack_type: AttackType
+    duration_s: float
+    interface: str
+    channel: str
+    started_at: datetime
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok", "degraded"]
+    fast_path_running: bool
+    fast_path_error: str | None = None
+    knowledge_base_ready: bool
+    knowledge_base_error: str | None = None
+    incidents: int
+    diagnosis_queue: int
+    websocket_clients: int
+    simulation_running: str | None = None
