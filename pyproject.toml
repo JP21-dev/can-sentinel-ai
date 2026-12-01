@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "can-sentinel-ai"
+version = "0.1.0"
+description = "Offline-first two-tier CAN bus IDS (deterministic Fast Path) and AI diagnostic agent (Slow Path)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "python-can>=4.6,<5",
+    "cantools>=39,<46",
+    "numpy>=1.26,<3",
+    "scikit-learn>=1.4,<2",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.3,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.5",
+    "mypy>=1.10",
+]
+
+[project.scripts]
+can-sentinel-replay = "simulator.replay:main"
+can-sentinel-inject = "simulator.inject_attacks:main"
+can-sentinel-ids = "ids_engine.listener:main"
+
+[tool.setuptools.packages.find]
+include = ["api*", "ids_engine*", "simulator*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -m 'not integration'"
+markers = [
+    "integration: needs a real vcan0 interface and/or a running Ollama (skipped by default)",
+]
+filterwarnings = ["error::pytest.PytestUnraisableExceptionWarning"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "BLE", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+ignore_missing_imports = true

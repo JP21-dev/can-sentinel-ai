@@ -28,9 +28,9 @@ optional, best-effort notification sink).
 │ detectors.py → deterministic detectors (rate/DoS, unknown ID, DLC/payload fuzz,  │
 │               timing/periodicity spoofing, DBC signal range) + IsolationForest   │
 │               scoring on windowed numpy features                                 │
-│ buffer.py    → bounded ring buffer of recent frames + per-ID stats (context)     │
+│ buffer.py    → thread/async-safe ring buffer of the last 100 raw frames          │
 └──────────────────────────────────────┬───────────────────────────────────────────┘
-                                       │ AnomalyEvent (Pydantic) via asyncio.Queue
+                                       │ AlertEvent (Pydantic) via asyncio.Queue  
                                        │ (non-blocking put; drop/coalesce if full)
                                        ▼
 ┌──────────────────────────── SLOW PATH (ai_agent/) ──────────────────────────────┐
@@ -43,7 +43,7 @@ optional, best-effort notification sink).
                                        ▼
 ┌──────────────────────────── API (api/) ─────────────────────────────────────────┐
 │ main.py    → FastAPI app, REST + native WebSocket stream (/ws)                   │
-│ schemas.py → shared Pydantic v2 models (CanFrame, AnomalyEvent, Diagnosis, ...)  │
+│ schemas.py → shared Pydantic v2 models (CanFrame, AlertEvent, Diagnosis, ...)    │
 │ alerts.py  → async httpx Discord webhook sender (optional, best-effort)          │
 └──────────────────────────────────────┬───────────────────────────────────────────┘
                                        ▼
@@ -52,9 +52,9 @@ optional, best-effort notification sink).
 
 ### Data flow contract
 1. Raw frames are consumed **only** by the Fast Path.
-2. The Fast Path emits a compact `AnomalyEvent` (detector name, severity, CAN IDs, window stats,
-   decoded signals, a bounded frame snapshot) — never an unbounded frame stream.
-3. The Slow Path consumes `AnomalyEvent`s asynchronously and produces a `Diagnosis`
+2. The Fast Path emits a compact `AlertEvent` (alert type, severity, CAN ID, details, trigger frame,
+   and a bounded +/- 50 frame context window) — never an unbounded frame stream.
+3. The Slow Path consumes `AlertEvent`s asynchronously and produces a `Diagnosis`
    (`classification`: `dos | fuzzing | spoofing | bus_fault | benign | unknown`, confidence,
    rationale, cited knowledge-base sources, recommended actions).
 4. The API broadcasts frames-per-second stats, anomalies, and diagnoses to the UI over WebSocket.
@@ -101,16 +101,18 @@ can-sentinel-ai/
 │   ├── main.py
 │   ├── schemas.py
 │   └── alerts.py
-├── tests/                  # pytest suites mirroring the packages above
+├── pyproject.toml          # single source of Python dependencies + pytest/ruff/mypy config
+├── tests/                  # pytest suites (e.g. tests/test_ids_engine.py)
 └── web/                    # Next.js App Router frontend
 ```
 
-New top-level directories require approval. Tests live in `tests/` (e.g. `tests/ids_engine/test_detectors.py`).
+New top-level directories require approval. Tests live in `tests/`. Small helper modules inside a
+package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
 
 ## Strict Rules
 
 1. **Never put the LLM in the hot path of raw CAN frames.** The LLM only ever sees aggregated
-   `AnomalyEvent`s, asynchronously, off the Fast Path's event loop task. No LLM/embedding/network
+   `AlertEvent`s, asynchronously, off the Fast Path's event loop task. No LLM/embedding/network
    call may be awaited inside the frame-processing loop.
 2. **Strictly synthetic or public CAN data.** No proprietary OEM DBCs, logs, or captures. `data/sample.dbc`
    and all knowledge-base content must be authored or derived from public standards/docs (cite sources).
@@ -127,8 +129,10 @@ New top-level directories require approval. Tests live in `tests/` (e.g. `tests/
 ### Fast Path
 - Per-frame work must be O(1) amortized and allocation-light; target < 1 ms/frame. Include a
   benchmark test that asserts the budget on synthetic frames.
-- IsolationForest is trained offline/at startup on benign synthetic traffic; inference is done on
-  windowed feature vectors (not per raw frame) and must stay within budget.
+- IsolationForest is trained at startup on the baseline-phase windows; fitting and scoring run in a
+  worker thread from the housekeeping tick, never per raw frame. Features are robustly standardized and
+  paired with an out-of-envelope guard, because a forest cannot extrapolate along features that were
+  constant during baseline (e.g. unknown-ID rate = 0).
 - Use bounded structures (`collections.deque(maxlen=...)`, bounded `asyncio.Queue`). Back-pressure from
   the Slow Path results in dropped/coalesced events with a counter, never blocking.
 - Detectors are pure, independently testable classes with a common interface.
@@ -155,17 +159,22 @@ New top-level directories require approval. Tests live in `tests/` (e.g. `tests/
 
 ### Tooling
 - Python: `pytest`, `ruff` (lint + format), `mypy` (strict-ish) recommended.
-- Commands (once implemented):
-  - `sudo ./simulator/setup_vcan.sh` — bring up `vcan0`
+- Commands:
+  - `python -m venv .venv && . .venv/bin/activate && pip install -e ".[dev]"` — set up
   - `pytest` — run unit tests (no hardware / Ollama needed)
-  - `pytest -m integration` — run integration tests (needs `vcan0` and Ollama)
-  - `docker compose up` — full stack
+  - `pytest -m integration` — run integration tests (needs `vcan0` and/or Ollama)
+  - `ruff check . && ruff format --check . && mypy api ids_engine simulator` — lint / types
+  - `sudo ./simulator/setup_vcan.sh` — bring up `vcan0`
+  - `python -m simulator.replay` — baseline traffic on `vcan0`
+  - `python -m simulator.inject_attacks {dos,fuzz,spoof,bus_fault}` — inject an attack/fault
+  - `python -m ids_engine.listener` — run the Fast-Path IDS, alerts printed as JSON lines
+  - `docker compose up` — full stack (Phase 7)
 
 ## Phase Plan
 
-1. **Scaffold** — CLAUDE.md, `.gitignore`, `.env.example`, directories. *(current)*
-2. **Simulator + data** — `setup_vcan.sh`, synthetic `sample.dbc`, benign replay, attack/fault injection.
-3. **Fast-Path IDS** — listener, buffer, deterministic detectors, IsolationForest, latency benchmark.
+1. **Scaffold** — CLAUDE.md, `.gitignore`, `.env.example`, directories. *(done)*
+2. **Simulator + data** — `setup_vcan.sh`, synthetic `sample.dbc`, benign replay, attack/fault injection. *(done)*
+3. **Fast-Path IDS** — listener, buffer, deterministic detectors, IsolationForest, latency benchmark. *(done)*
 4. **Slow-Path agent** — knowledge base, ChromaDB store, LangGraph diagnosis graph.
 5. **API** — FastAPI REST + WebSocket, Discord alerts, wiring Fast → Slow Path.
 6. **Web UI** — Next.js dashboard (live stats, anomaly feed, diagnoses).

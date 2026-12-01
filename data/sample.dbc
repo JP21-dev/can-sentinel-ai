@@ -1,0 +1,58 @@
+VERSION "can-sentinel-ai synthetic 1.0"
+
+
+NS_ :
+	NS_DESC_
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	BA_DEF_DEF_
+	VAL_TABLE_
+	SIG_VALTYPE_
+
+BS_:
+
+BU_: ECM ABS EPS BCM GW
+
+
+BO_ 256 EngineData: 8 ECM
+ SG_ RPM : 0|16@1+ (0.25,0) [0|16383.75] "rpm" GW
+ SG_ CoolantTemp : 16|8@1+ (1,-40) [-40|215] "degC" GW
+ SG_ ThrottlePos : 24|8@1+ (0.4,0) [0|100] "%" GW
+
+BO_ 512 WheelSpeeds: 8 ABS
+ SG_ FL : 0|16@1+ (0.01,0) [0|300] "mph" GW
+ SG_ FR : 16|16@1+ (0.01,0) [0|300] "mph" GW
+ SG_ RL : 32|16@1+ (0.01,0) [0|300] "mph" GW
+ SG_ RR : 48|16@1+ (0.01,0) [0|300] "mph" GW
+
+BO_ 768 SteeringAngle: 8 EPS
+ SG_ Angle : 0|16@1- (0.1,0) [-780|780] "deg" GW
+ SG_ Torque : 16|16@1- (0.01,0) [-20|20] "Nm" GW
+ SG_ AliveCounter : 32|4@1+ (1,0) [0|15] "" GW
+
+BO_ 1024 BCM_Status: 4 BCM
+ SG_ Gear : 0|4@1+ (1,0) [0|7] "" GW
+ SG_ DoorStatus : 4|4@1+ (1,0) [0|15] "" GW
+ SG_ Heartbeat : 8|8@1+ (1,0) [0|255] "" GW
+
+
+CM_ "Synthetic, publicly shareable DBC authored for can-sentinel-ai. Not derived from any OEM database.";
+CM_ BU_ ECM "Synthetic engine control module";
+CM_ BU_ ABS "Synthetic ABS / wheel speed module";
+CM_ BU_ EPS "Synthetic electric power steering module";
+CM_ BU_ BCM "Synthetic body control module";
+CM_ BU_ GW "Gateway / IDS observer";
+CM_ SG_ 768 AliveCounter "Increments by 1 (mod 16) every frame";
+CM_ SG_ 1024 DoorStatus "Bitmask: bit0=FL bit1=FR bit2=RL bit3=RR (1 = open)";
+CM_ SG_ 1024 Heartbeat "Increments by 1 (mod 256) every frame";
+BA_DEF_ BO_ "GenMsgCycleTime" INT 0 10000;
+BA_DEF_ BO_ "GenMsgSendType" STRING ;
+BA_DEF_DEF_ "GenMsgCycleTime" 0;
+BA_DEF_DEF_ "GenMsgSendType" "Cyclic";
+BA_ "GenMsgCycleTime" BO_ 256 20;
+BA_ "GenMsgCycleTime" BO_ 512 20;
+BA_ "GenMsgCycleTime" BO_ 768 50;
+BA_ "GenMsgCycleTime" BO_ 1024 100;
+VAL_ 1024 Gear 0 "P" 1 "R" 2 "N" 3 "D" ;
