@@ -473,3 +473,33 @@ def test_traffic_meter_fps_and_load() -> None:
     assert 500 < sample.fps <= 1000 and sample.active_ids == 1 and sample.total_frames == 100
     # 100 frames * ~123 bits in ~0.1 s at 500 kbit/s ~= 25 %
     assert 15 < sample.bus_load_pct < 30
+
+
+def test_knowledge_base_init_retries_until_ollama_is_ready(
+    client_factory: Callable[..., TestClient], monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Models are pulled after `docker compose up`: KB init must keep retrying, not give up."""
+    import ai_agent.rag_store as rag_store
+    from ai_agent.config import AgentSettings
+
+    attempts: list[int] = []
+
+    class FakeStore:
+        def count(self) -> int:
+            return 7
+
+    def flaky_init(_settings: object) -> tuple[FakeStore, Any]:
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise ConnectionError("model 'nomic-embed-text' not found")
+        return FakeStore(), rag_store.IngestReport(added=7, updated=0, unchanged=0, removed=0)
+
+    monkeypatch.setattr(rag_store, "init_knowledge_base", flaky_init)
+    client = client_factory(
+        agent=None,
+        settings=api_settings(kb_retry_s=0.05),
+        agent_settings=AgentSettings(chroma_persist_dir=tmp_path / "chroma"),
+    )
+    wait_until(lambda: client.get("/api/health").json()["knowledge_base_ready"] is True, 5.0)
+    body = client.get("/api/health").json()
+    assert len(attempts) == 3 and body["knowledge_base_error"] is None

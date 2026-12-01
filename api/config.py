@@ -31,6 +31,7 @@ class ApiSettings(BaseSettings):
     agent_enabled: bool = True
     simulation_enabled: bool = True
     simulation_max_duration_s: float = Field(default=30.0, gt=0)
+    kb_retry_s: float = Field(default=15.0, gt=0, description="Knowledge-base init retry interval.")
 
     @property
     def cors_origin_list(self) -> list[str]:

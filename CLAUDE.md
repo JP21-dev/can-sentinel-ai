@@ -88,6 +88,8 @@ LangGraph, OpenAI/Anthropic SDKs, FAISS/Pinecone/Qdrant, Redux, chart megalibrar
 ```
 can-sentinel-ai/
 ├── CLAUDE.md
+├── README.md
+├── Dockerfile / .dockerignore   # Python image (backend + simulator); web/Dockerfile for the UI
 ├── docker-compose.yml
 ├── .env.example
 ├── data/
@@ -189,6 +191,16 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
 - React Compiler lint rules apply: no impure calls (e.g. `Date.now()`) or synchronous setState in render
   or effect bodies.
 
+### Deployment
+- One Python image (`Dockerfile`) serves `backend` (`python -m api.main`) and `simulator`
+  (`python -m simulator.replay`); both use `network_mode: host` for `vcan0`, run as uid 10001, and share
+  the `sim-control` volume (bus_fault suppression file). ChromaDB persists in `chroma-data`, models in
+  `ollama-models`. Ollama publishes 11434 on loopback only.
+- `web/Dockerfile` builds the Next.js standalone server; `NEXT_PUBLIC_*` are build args (browser-side
+  URLs), so changing them requires a rebuild.
+- Keep Dockerfiles environment-neutral (no proxy/CA hacks committed). The backend must tolerate Ollama
+  or models appearing late (knowledge-base init retries every `KB_RETRY_S`).
+
 ### Configuration & Secrets
 - All configuration comes from environment variables (see `.env.example`), loaded into a Pydantic
   settings model. Never commit `.env` or secrets.
@@ -208,7 +220,8 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
   - `ollama pull qwen2.5:7b && ollama pull nomic-embed-text` — local models for the Slow Path
   - `python -m ai_agent.test_run [--scenario spoof|bus_off] [--json]` — end-to-end Ollama + ChromaDB check
   - `cd web && npm ci && npm run dev` — dashboard on http://localhost:3000 (`npm run build` to verify)
-  - `docker compose up` — full stack (Phase 7)
+  - `sudo ./simulator/setup_vcan.sh && docker compose up -d --build` — full stack, then
+    `docker compose exec ollama sh -c "ollama pull qwen2.5:7b && ollama pull nomic-embed-text"`
 
 ## Phase Plan
 
@@ -218,6 +231,6 @@ package (e.g. `ids_engine/config.py`, `__init__.py`) are fine.
 4. **Slow-Path agent** — knowledge base, ChromaDB store, LangGraph diagnosis graph. *(done)*
 5. **API** — FastAPI REST + WebSocket, Discord alerts, wiring Fast → Slow Path. *(done)*
 6. **Web UI** — Next.js dashboard (live stats, anomaly feed, diagnoses). *(done)*
-7. **Deployment** — Docker Compose with `network_mode: host` for SocketCAN services.
+7. **Deployment** — Docker Compose with `network_mode: host` for SocketCAN services. *(done)*
 
 Each phase ends with green `pytest` (and `npm run build`/lint for `web/`).

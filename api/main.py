@@ -162,15 +162,25 @@ def _default_agent(agent_settings: AgentSettings, services: Services) -> Diagnos
     agent = DiagnosticAgent(agent_settings, store=None)
 
     async def init_kb() -> None:
-        try:
-            store, report = await asyncio.to_thread(init_knowledge_base, agent_settings)
-        except Exception as exc:  # noqa: BLE001 - e.g. Ollama not running: diagnose without RAG
-            services.kb_error = f"{type(exc).__name__}: {exc}"[:300]
-            log.warning("Knowledge base unavailable (%s); diagnoses will run without RAG", services.kb_error)
+        # Retry until the embedding model is available: in Docker the models are usually pulled
+        # *after* the stack starts. Diagnoses still run (without RAG) in the meantime.
+        retry_s = services.settings.kb_retry_s
+        while True:
+            try:
+                store, report = await asyncio.to_thread(init_knowledge_base, agent_settings)
+            except Exception as exc:  # noqa: BLE001 - e.g. Ollama down or model not pulled yet
+                services.kb_error = f"{type(exc).__name__}: {exc}"[:300]
+                log.warning(
+                    "Knowledge base unavailable (%s); retrying in %.0fs (diagnoses run without RAG)",
+                    services.kb_error,
+                    retry_s,
+                )
+                await asyncio.sleep(retry_s)
+                continue
+            agent.store = store
+            services.kb_ready, services.kb_error = True, None
+            log.info("Knowledge base ready: %d chunks (%d embedded)", store.count(), report.embedded)
             return
-        agent.store = store
-        services.kb_ready = True
-        log.info("Knowledge base ready: %d chunks (%d embedded)", store.count(), report.embedded)
 
     services.spawn(init_kb())
     return agent

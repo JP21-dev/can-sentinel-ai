@@ -5,10 +5,11 @@ import type {
   SimulationResponse,
 } from "@/lib/types";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/+$/, "");
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 
 export const WS_URL =
-  process.env.NEXT_PUBLIC_WS_URL ?? `${API_URL.replace(/^http/, "ws")}/ws/telemetry`;
+  // `||` (not `??`): Docker build args pass an empty string when unset.
+  process.env.NEXT_PUBLIC_WS_URL || `${API_URL.replace(/^http/, "ws")}/ws/telemetry`;
 
 export class ApiError extends Error {
   constructor(

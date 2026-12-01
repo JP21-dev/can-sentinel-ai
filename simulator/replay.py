@@ -32,7 +32,7 @@ import can
 import cantools
 from cantools.database.can import Database, Message
 
-from simulator import DEFAULT_DBC_PATH
+from simulator import DEFAULT_DBC_PATH, bus_unavailable_hint
 
 log = logging.getLogger("simulator.replay")
 
@@ -309,6 +309,9 @@ def main(argv: list[str] | None = None) -> None:
         asyncio.run(_amain(args))
     except KeyboardInterrupt:
         log.info("Stopped.")
+    except (OSError, can.CanError) as exc:
+        log.error(bus_unavailable_hint(args.interface, args.channel, exc))
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

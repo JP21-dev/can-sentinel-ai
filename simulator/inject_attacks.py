@@ -28,7 +28,7 @@ from pathlib import Path
 import can
 from cantools.database.can import Database
 
-from simulator import DEFAULT_DBC_PATH
+from simulator import DEFAULT_DBC_PATH, bus_unavailable_hint
 from simulator.replay import DEFAULT_CONTROL_FILE, SuppressionControl, encode_frame, load_dbc
 
 log = logging.getLogger("simulator.inject_attacks")
@@ -209,15 +209,19 @@ def main(argv: list[str] | None = None) -> None:
         level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     args = build_arg_parser().parse_args(argv)
-    run_injection(
-        args.mode,
-        interface=args.interface,
-        channel=args.channel,
-        duration=args.duration,
-        dbc=args.dbc,
-        seed=args.seed,
-        control_file=args.control_file,
-    )
+    try:
+        run_injection(
+            args.mode,
+            interface=args.interface,
+            channel=args.channel,
+            duration=args.duration,
+            dbc=args.dbc,
+            seed=args.seed,
+            control_file=args.control_file,
+        )
+    except (OSError, can.CanError) as exc:
+        log.error(bus_unavailable_hint(args.interface, args.channel, exc))
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":
