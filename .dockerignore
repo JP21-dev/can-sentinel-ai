@@ -1,0 +1,19 @@
+# Keep the Python build context small and secret-free.
+.git
+.github
+.venv
+venv
+.env
+.env.*
+!.env.example
+.chroma
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+tests
+web
+*.log
+*.asc
+*.blf
