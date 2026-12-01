@@ -89,6 +89,7 @@ LangGraph, OpenAI/Anthropic SDKs, FAISS/Pinecone/Qdrant, Redux, chart megalibrar
 can-sentinel-ai/
 ├── CLAUDE.md
 ├── README.md
+├── LICENSE                 # MIT
 ├── Dockerfile / .dockerignore   # Python image (backend + simulator); web/Dockerfile for the UI
 ├── docker-compose.yml
 ├── .env.example

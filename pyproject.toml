@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Offline-first two-tier CAN bus IDS (deterministic Fast Path) and AI diagnostic agent (Slow Path)."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = { file = "LICENSE" }
 dependencies = [
     "python-can>=4.6,<5",
     "cantools>=39,<46",

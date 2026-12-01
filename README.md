@@ -229,3 +229,7 @@ tests/           pytest suites for every layer
 - This is a research and portfolio project, **not a safety system**, and it has not been validated on
   real vehicles. Injecting frames onto a real vehicle network can be dangerous and may be illegal. Use
   the simulator only on virtual interfaces or isolated test benches you own.
+
+## License
+
+[MIT](LICENSE)
