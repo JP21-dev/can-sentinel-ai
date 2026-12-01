@@ -1,0 +1,174 @@
+# CLAUDE.md — can-sentinel-ai
+
+This file is the source of truth for architecture, tech stack, and rules. Read it before every task.
+If a request conflicts with this file, stop and ask before deviating.
+
+## Project Goal
+
+An **offline-first, two-tier CAN bus Intrusion Detection System (IDS) and AI diagnostic agent**.
+
+- **Fast Path (deterministic):** A Python service monitors Linux SocketCAN (`vcan0`) in real time with a
+  per-frame processing budget of **< 1 ms**. It flags anomalies using rules and statistics only.
+- **Slow Path (asynchronous AI):** A LangGraph agent backed by local Ollama models and a ChromaDB knowledge
+  base diagnoses flagged anomalies and classifies them as either a **cyberattack** (DoS, fuzzing, spoofing)
+  or a **physical/electrical bus fault**.
+
+Everything runs locally. No cloud LLMs, no external APIs on the critical path (the Discord webhook is an
+optional, best-effort notification sink).
+
+## Architecture
+
+```
+ vcan0 (SocketCAN)
+   │  raw frames
+   ▼
+┌──────────────────────────── FAST PATH (ids_engine/) ────────────────────────────┐
+│ listener.py  → python-can Bus(interface="socketcan") + AsyncBufferedReader       │
+│               + Notifier on the asyncio loop                                     │
+│ detectors.py → deterministic detectors (rate/DoS, unknown ID, DLC/payload fuzz,  │
+│               timing/periodicity spoofing, DBC signal range) + IsolationForest   │
+│               scoring on windowed numpy features                                 │
+│ buffer.py    → bounded ring buffer of recent frames + per-ID stats (context)     │
+└──────────────────────────────────────┬───────────────────────────────────────────┘
+                                       │ AnomalyEvent (Pydantic) via asyncio.Queue
+                                       │ (non-blocking put; drop/coalesce if full)
+                                       ▼
+┌──────────────────────────── SLOW PATH (ai_agent/) ──────────────────────────────┐
+│ graph.py     → LangGraph 1.x StateGraph: triage → retrieve → diagnose → report   │
+│ rag_store.py → ChromaDB PersistentClient + OllamaEmbeddings(nomic-embed-text)    │
+│               over data/knowledge_base/*.md                                      │
+│ prompts.py   → all prompt templates (no prompts inline elsewhere)                │
+└──────────────────────────────────────┬───────────────────────────────────────────┘
+                                       │ Diagnosis (Pydantic)
+                                       ▼
+┌──────────────────────────── API (api/) ─────────────────────────────────────────┐
+│ main.py    → FastAPI app, REST + native WebSocket stream (/ws)                   │
+│ schemas.py → shared Pydantic v2 models (CanFrame, AnomalyEvent, Diagnosis, ...)  │
+│ alerts.py  → async httpx Discord webhook sender (optional, best-effort)          │
+└──────────────────────────────────────┬───────────────────────────────────────────┘
+                                       ▼
+                       web/ — Next.js App Router dashboard
+```
+
+### Data flow contract
+1. Raw frames are consumed **only** by the Fast Path.
+2. The Fast Path emits a compact `AnomalyEvent` (detector name, severity, CAN IDs, window stats,
+   decoded signals, a bounded frame snapshot) — never an unbounded frame stream.
+3. The Slow Path consumes `AnomalyEvent`s asynchronously and produces a `Diagnosis`
+   (`classification`: `dos | fuzzing | spoofing | bus_fault | benign | unknown`, confidence,
+   rationale, cited knowledge-base sources, recommended actions).
+4. The API broadcasts frames-per-second stats, anomalies, and diagnoses to the UI over WebSocket.
+5. Slow Path latency or failure (e.g. Ollama down) must **never** stall or slow the Fast Path.
+
+## Locked Tech Stack (Do NOT substitute)
+
+| Layer | Technology |
+|---|---|
+| OS / Bus | Linux SocketCAN (`vcan0`), `python-can` **>= 4.6** using `interface="socketcan"` and `can.AsyncBufferedReader` + `can.Notifier` for asyncio; `cantools` for DBC decoding |
+| Fast-Path IDS | Python **3.11+**, `asyncio`, `numpy`, `scikit-learn` (`IsolationForest`) |
+| Slow-Path AI Agent | `langgraph` (1.x `StateGraph`), `langchain-ollama` (`ChatOllama` with `temperature=0`, `num_ctx=8192`; `OllamaEmbeddings`), `chromadb` (local persistent store) |
+| Default models | `qwen2.5:7b` (chat/triage), `nomic-embed-text` (embeddings) — configurable via `.env` |
+| Backend API | `FastAPI`, `uvicorn`, `pydantic` v2, `httpx` (Discord webhook alerts), native FastAPI WebSockets |
+| Frontend UI | Next.js (App Router, TypeScript), Tailwind CSS, `lucide-react`. **No heavy UI component libraries** (no MUI, Chakra, Ant, Mantine, etc.) |
+| Deployment | Docker Compose; `network_mode: host` for the SocketCAN listener and simulator services on Linux |
+
+Do not introduce alternative frameworks (e.g. Flask, Django, LangChain agents/AgentExecutor in place of
+LangGraph, OpenAI/Anthropic SDKs, FAISS/Pinecone/Qdrant, Redux, chart megalibraries) without explicit approval.
+
+## Directory Structure
+
+```
+can-sentinel-ai/
+├── CLAUDE.md
+├── docker-compose.yml
+├── .env.example
+├── data/
+│   ├── sample.dbc          # Synthetic public-style DBC (Engine, Brakes, Steering, WheelSpeed)
+│   └── knowledge_base/     # Markdown docs for UDS/DTCs and CAN physical-layer fault trees
+├── simulator/
+│   ├── setup_vcan.sh       # Load vcan module and bring up vcan0
+│   ├── replay.py           # Generate/replay benign synthetic traffic from sample.dbc
+│   └── inject_attacks.py   # Inject DoS, fuzzing, spoofing, and simulated bus-fault patterns
+├── ids_engine/
+│   ├── listener.py
+│   ├── detectors.py
+│   └── buffer.py
+├── ai_agent/
+│   ├── graph.py
+│   ├── rag_store.py
+│   └── prompts.py
+├── api/
+│   ├── main.py
+│   ├── schemas.py
+│   └── alerts.py
+├── tests/                  # pytest suites mirroring the packages above
+└── web/                    # Next.js App Router frontend
+```
+
+New top-level directories require approval. Tests live in `tests/` (e.g. `tests/ids_engine/test_detectors.py`).
+
+## Strict Rules
+
+1. **Never put the LLM in the hot path of raw CAN frames.** The LLM only ever sees aggregated
+   `AnomalyEvent`s, asynchronously, off the Fast Path's event loop task. No LLM/embedding/network
+   call may be awaited inside the frame-processing loop.
+2. **Strictly synthetic or public CAN data.** No proprietary OEM DBCs, logs, or captures. `data/sample.dbc`
+   and all knowledge-base content must be authored or derived from public standards/docs (cite sources).
+3. **Python quality:** all Python code uses full type hints, Pydantic v2 models (`model_config`,
+   `model_validate`, `field_validator` — no v1 APIs), and dependencies are declared in `pyproject.toml`
+   (preferred) or a clean, pinned `requirements.txt`.
+4. **Every phase must be runnable and testable locally with `pytest` before moving on.** Do not start the
+   next phase while tests are failing. Tests must not require a running Ollama or a real `vcan0`
+   (use `can.Bus(interface="virtual")` and fakes/mocks); tests that do need them must be marked
+   (`@pytest.mark.integration`) and skipped by default.
+
+## Engineering Conventions
+
+### Fast Path
+- Per-frame work must be O(1) amortized and allocation-light; target < 1 ms/frame. Include a
+  benchmark test that asserts the budget on synthetic frames.
+- IsolationForest is trained offline/at startup on benign synthetic traffic; inference is done on
+  windowed feature vectors (not per raw frame) and must stay within budget.
+- Use bounded structures (`collections.deque(maxlen=...)`, bounded `asyncio.Queue`). Back-pressure from
+  the Slow Path results in dropped/coalesced events with a counter, never blocking.
+- Detectors are pure, independently testable classes with a common interface.
+
+### Slow Path
+- `ChatOllama(model=..., temperature=0, num_ctx=8192)` — deterministic settings are mandatory.
+- Use structured output parsed into Pydantic models; handle malformed LLM output gracefully with a
+  `unknown` classification fallback.
+- RAG: ChromaDB `PersistentClient` at `CHROMA_PERSIST_DIR`; ingestion is idempotent.
+- All prompts live in `ai_agent/prompts.py`.
+
+### API / Alerts
+- Shared models live in `api/schemas.py`; import them, don't redefine them.
+- Discord alerts are optional (no-op when `DISCORD_WEBHOOK_URL` is empty), async, with timeouts, and
+  must never raise into the caller.
+
+### Frontend
+- Next.js App Router + TypeScript (strict), Tailwind, `lucide-react` icons only.
+- Consume the backend via REST + native WebSocket; API base URL from `NEXT_PUBLIC_API_URL`.
+
+### Configuration & Secrets
+- All configuration comes from environment variables (see `.env.example`), loaded into a Pydantic
+  settings model. Never commit `.env` or secrets.
+
+### Tooling
+- Python: `pytest`, `ruff` (lint + format), `mypy` (strict-ish) recommended.
+- Commands (once implemented):
+  - `sudo ./simulator/setup_vcan.sh` — bring up `vcan0`
+  - `pytest` — run unit tests (no hardware / Ollama needed)
+  - `pytest -m integration` — run integration tests (needs `vcan0` and Ollama)
+  - `docker compose up` — full stack
+
+## Phase Plan
+
+1. **Scaffold** — CLAUDE.md, `.gitignore`, `.env.example`, directories. *(current)*
+2. **Simulator + data** — `setup_vcan.sh`, synthetic `sample.dbc`, benign replay, attack/fault injection.
+3. **Fast-Path IDS** — listener, buffer, deterministic detectors, IsolationForest, latency benchmark.
+4. **Slow-Path agent** — knowledge base, ChromaDB store, LangGraph diagnosis graph.
+5. **API** — FastAPI REST + WebSocket, Discord alerts, wiring Fast → Slow Path.
+6. **Web UI** — Next.js dashboard (live stats, anomaly feed, diagnoses).
+7. **Deployment** — Docker Compose with `network_mode: host` for SocketCAN services.
+
+Each phase ends with green `pytest` (and `npm run build`/lint for `web/`).
